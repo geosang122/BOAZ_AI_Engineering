@@ -3,6 +3,7 @@
 import itertools
 import os
 import time
+from collections.abc import Callable
 
 import httpx
 
@@ -25,13 +26,28 @@ class OpenRouterClient:
     실패하면 LLMError. 정상 반환이면 HTTP 200이다.
     """
 
-    def __init__(self, base_url: str, api_key: str, model: str, provider: str):
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        provider: str,
+        *,
+        before_attempt: Callable[[], None] | None = None,
+    ):
         self.base_url, self.api_key, self.model, self.provider = base_url, api_key, model, provider
+        self.before_attempt = before_attempt
 
     @classmethod
-    def from_env(cls) -> "OpenRouterClient":
+    def from_env(cls, *, before_attempt: Callable[[], None] | None = None) -> "OpenRouterClient":
         e = os.environ
-        return cls(e["LLM_BASE_URL"], e["LLM_API_KEY"], e["LLM_MODEL"], e["LLM_PROVIDER"])
+        return cls(
+            e["LLM_BASE_URL"],
+            e["LLM_API_KEY"],
+            e["LLM_MODEL"],
+            e["LLM_PROVIDER"],
+            before_attempt=before_attempt,
+        )
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> tuple[dict, int, int]:
         """(응답 dict, 마지막 HTTP 상태, 재시도 횟수)."""
@@ -46,6 +62,8 @@ class OpenRouterClient:
         for attempt in range(MAX_RETRIES + 1):
             if attempt:
                 time.sleep(2 ** (attempt + 1))
+            if self.before_attempt is not None:
+                self.before_attempt()
             try:
                 r = httpx.post(
                     f"{self.base_url}/chat/completions", json=body, headers=headers, timeout=TIMEOUT

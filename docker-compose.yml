@@ -4,6 +4,7 @@
 services:
   clickhouse:
     image: clickhouse/clickhouse-server:26.8.34.13
+    command: ["--", "--user_files_path=/agentscope-publication/"]
     environment:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
@@ -16,6 +17,8 @@ services:
       # 처음 뜰 때 한 번만 실행된다. 계약 테이블이 바뀌면 down.py --volumes 후 다시 up.
       - ./contracts/tables.sql:/docker-entrypoint-initdb.d/tables.sql:ro
       - clickhouse-data:/var/lib/clickhouse
+      # 데이터 디렉터리 밖에 둬 초기화의 재귀 chown 대상에서 제외한다.
+      - ${AGENTSCOPE_PUBLICATION_STATE_DIR:-./runs/publications}/grafana:/agentscope-publication:ro
     ulimits:
       nofile: { soft: 262144, hard: 262144 }
     healthcheck:

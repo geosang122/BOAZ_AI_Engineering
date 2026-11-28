@@ -3,6 +3,8 @@
 import json
 import re
 import sys
+from collections.abc import Callable
+from contextvars import ContextVar
 
 from agent.llm import LLMError
 from agent.tools import SEARCH_TOOL, search
@@ -27,13 +29,18 @@ PROMPTS = {
 }
 LAST_STEP = "No searches left. Give your best final answer now."
 ACTION_RE = re.compile(r"(Search|Finish)\[(.*?)\]", re.DOTALL)
+search_attempted: ContextVar[Callable[[], None] | None] = ContextVar(
+    "search_attempted", default=None
+)
 
 
 class NoAnswer(Exception):
     error_type = "no_answer"
 
 
-def run_question(item: dict, llm, mode: Mode, fault: Fault) -> str | None:
+def run_question(
+    item: dict, llm, mode: Mode, fault: Fault, *, on_search: Callable[[], None] | None = None
+) -> str | None:
     """HotpotQA 문항 하나 → 최종 답(짧은 문자열). 실패하면 None.
 
     toolcall:   llm.chat(messages, tools=[SEARCH_TOOL]) → tool_calls가 있으면 search 실행 → 반복
@@ -44,6 +51,7 @@ def run_question(item: dict, llm, mode: Mode, fault: Fault) -> str | None:
     Span: telemetry.spans의 agent_span / chat_span / tool_span (속성은 contracts 모델로만).
     """
     qid = item["id"]
+    token = search_attempted.set(on_search)
     try:
         with agent_span(qid, llm.model) as root:
             answer = SOLVERS[mode](item, llm, fault)
@@ -55,6 +63,8 @@ def run_question(item: dict, llm, mode: Mode, fault: Fault) -> str | None:
         # 한 문항 실패로 실행 전체를 멈추지 않는다. 메시지는 본문이 섞일 수 있어 타입만 찍는다.
         print(f"[{qid}] 실패: {type(e).__name__}", file=sys.stderr)
         return None
+    finally:
+        search_attempted.reset(token)
 
 
 def _clean(text: str | None) -> str:
@@ -101,6 +111,8 @@ def _chat(llm, messages: list[dict], tools: list[dict] | None = None) -> dict:
 
 def _search(query: str, item: dict, fault: Fault) -> str:
     """execute_tool Span 하나. 결과를 LLM에 보여 줄 텍스트로 (Span에는 제목만)."""
+    if (on_search := search_attempted.get()) is not None:
+        on_search()
     try:
         with tool_span() as span:
             hits = search(query, item, fault=fault)

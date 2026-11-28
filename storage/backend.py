@@ -18,17 +18,36 @@ DUCKDB_PATH = ROOT / "runs" / "agentscope.duckdb"
 FIXTURES = ROOT / "fixtures"
 
 
+def clickhouse_address() -> tuple[str, int]:
+    return os.environ.get("CLICKHOUSE_HOST", "localhost"), int(
+        os.environ.get("CLICKHOUSE_HTTP_PORT", "8123")
+    )
+
+
 class Store:
-    def __init__(self, kind: str | None = None, duckdb_path: Path = DUCKDB_PATH):
+    def __init__(
+        self,
+        kind: str | None = None,
+        duckdb_path: Path = DUCKDB_PATH,
+        *,
+        timeout: int | None = None,
+    ):
         self.kind = kind or backend()
         if self.kind == "clickhouse":
             import clickhouse_connect
 
+            host, port = clickhouse_address()
+            transport_options = (
+                {}
+                if timeout is None
+                else dict(connect_timeout=timeout, send_receive_timeout=timeout, query_retries=0)
+            )
             self._ch = clickhouse_connect.get_client(
-                host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
-                port=int(os.environ.get("CLICKHOUSE_HTTP_PORT", "8123")),
+                host=host,
+                port=port,
                 username=os.environ.get("CLICKHOUSE_USER", "default"),
                 password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
+                **transport_options,
             )
         else:
             import duckdb
