@@ -1,0 +1,43 @@
+{
+  "uid": "agentscope-collection",
+  "title": "AgentScope 실행 수집 상태",
+  "schemaVersion": 41,
+  "editable": true,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "실행별 검색 장애",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 15
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT\n    run_id AS `실행 ID`,\n    multiIf(state = 'ready', '완료', state = 'running', '실행 중',\n            state = 'collecting', '수집 중', state = 'incomplete', '수집 기한 초과', '실패') AS `상태`,\n    if(expected IS NULL, NULL, concat(toString(observed), ' / ', toString(expected))) AS `수집 Span`,\n    if(state = 'ready', search_calls, NULL) AS `검색 호출`,\n    if(state = 'ready', timeout_calls, NULL) AS `시간 초과`,\n    if(state = 'ready', affected_traces, NULL) AS `영향받은 Trace`,\n    if(state = 'ready', answered_traces, NULL) AS `그중 답변 반환`,\n    multiIf(reason = 'deadline_expired', '기한 내 수집 완료 미확인',\n            reason = 'source_unavailable', '원본 저장소 연결 실패',\n            reason = 'producer_failed', '실행 또는 생산자 검증 실패',\n            reason = 'verification_failed', '원본 대조 또는 변환 실패',\n            reason = 'invalid_manifest', '기대 Span 목록 오류', '') AS `사유`\nFROM (\n    SELECT\n        JSONExtractString(json, 'run_id') AS run_id,\n        JSONExtractString(json, 'state') AS state,\n        JSONExtractString(json, 'reason') AS reason,\n        JSONExtract(json, 'expected_spans', 'Nullable(Int64)') AS expected,\n        JSONExtract(json, 'observed_spans', 'Nullable(Int64)') AS observed,\n        JSONExtract(json, 'search_calls', 'Nullable(Int64)') AS search_calls,\n        JSONExtract(json, 'timeout_calls', 'Nullable(Int64)') AS timeout_calls,\n        JSONExtract(json, 'affected_traces', 'Nullable(Int64)') AS affected_traces,\n        JSONExtract(json, 'affected_traces_with_answer', 'Nullable(Int64)') AS answered_traces\n    FROM file('*.jsonl', 'LineAsString', 'json String')\n    ORDER BY _file DESC\n    LIMIT 1 BY run_id\n)\nORDER BY run_id DESC\nLIMIT 50\nSETTINGS engine_file_empty_if_not_exists = 1"
+        }
+      ]
+    }
+  ]
+}
