@@ -8,6 +8,7 @@ duckdb:     telemetry.otel.jsonl_path(run_id) 파일. 모양은 fixtures/spans.j
 
 import json
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from contracts.models import ExecuteToolAttrs, ResourceAttrs
 from storage.backend import Store
@@ -18,38 +19,46 @@ TITLES_KEY = ExecuteToolAttrs.model_fields["retrieved_titles"].alias
 MS = timedelta(milliseconds=1)
 
 
-def read_raw(run_id: str, store: Store) -> list[dict]:
+class RawSpanWritePending(Exception):
+    """A managed JSONL writer has not finished the last line."""
+
+    def __init__(self, spans: list[dict]):
+        self.spans = spans
+
+
+def read_raw(run_id: str, store: Store, *, live_jsonl: Path | None = None) -> list[dict]:
     """Span 하나 = dict 하나:
     {trace_id, span_id, parent_span_id, name, start_time, duration_ms, attributes, resource}
     """
-    return _read_clickhouse(run_id, store) if store.kind == "clickhouse" else _read_jsonl(run_id)
+    if store.kind == "clickhouse":
+        return _read_clickhouse(run_id, store)
+    path = live_jsonl if live_jsonl is not None else otel.jsonl_path(run_id)
+    spans = []
+    with path.open("rb") as stream:
+        for line in stream:
+            if live_jsonl is not None and not line.endswith(b"\n"):
+                raise RawSpanWritePending(spans)
+            if line.rstrip(b"\r\n"):
+                spans.append(_normalize_jsonl_span(json.loads(line.decode("utf-8"))))
+    return spans
 
 
 def _hex(value: str | None) -> str | None:
     return value.removeprefix("0x") if value else None
 
 
-def _read_jsonl(run_id: str) -> list[dict]:
-    path = otel.jsonl_path(run_id)
-    spans = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line:
-            continue
-        s = json.loads(line)
-        start = datetime.fromisoformat(s["start_time"])
-        spans.append(
-            {
-                "trace_id": _hex(s["context"]["trace_id"]),
-                "span_id": _hex(s["context"]["span_id"]),
-                "parent_span_id": _hex(s["parent_id"]),
-                "name": s["name"],
-                "start_time": start.replace(tzinfo=None),  # UTC, ClickHouse처럼 tz 없이
-                "duration_ms": (datetime.fromisoformat(s["end_time"]) - start) / MS,
-                "attributes": s["attributes"],
-                "resource": s["resource"]["attributes"],
-            }
-        )
-    return spans
+def _normalize_jsonl_span(span: dict) -> dict:
+    start = datetime.fromisoformat(span["start_time"])
+    return {
+        "trace_id": _hex(span["context"]["trace_id"]),
+        "span_id": _hex(span["context"]["span_id"]),
+        "parent_span_id": _hex(span["parent_id"]),
+        "name": span["name"],
+        "start_time": start.replace(tzinfo=None),  # UTC, ClickHouse처럼 tz 없이
+        "duration_ms": (datetime.fromisoformat(span["end_time"]) - start) / MS,
+        "attributes": span["attributes"],
+        "resource": span["resource"]["attributes"],
+    }
 
 
 def _read_clickhouse(run_id: str, store: Store) -> list[dict]:

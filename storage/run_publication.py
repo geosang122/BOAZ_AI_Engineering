@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from contracts.models import InvokeAgentAttrs, RunId
 from storage.backend import Store
-from storage.raw import RUN_ID_KEY, read_raw
+from storage.raw import RUN_ID_KEY, RawSpanWritePending, read_raw
 from storage.search_timeouts import read_search_timeouts
 from storage.transform import OP_KEY, check_run_id, raw_to_clean
 
@@ -120,9 +120,34 @@ def publish_search_timeouts(
         raise RunNotReady(f"{run_id}: 생산자 목록이 아직 없다") from exc
     if manifest.run_id != run_id:
         raise ValueError("생산자 목록의 run_id가 예약 경로와 다르다")
-
+    spans = verify_raw_spans(manifest, source, confirm_by=confirm_by)
+    snapshot = json.dumps(build_search_timeout_snapshot(run_id, spans))
+    path = run_dir / PUBLICATION_FILE
     try:
-        observed = read_raw(run_id, source)
+        write_run_file(path, snapshot)
+    except FileExistsError:
+        if path.read_text(encoding="utf-8") != snapshot:
+            raise ValueError(f"{run_id}: 이전 공개 결과와 새 결과가 다르다") from None
+    return path
+
+
+def verify_raw_spans(
+    manifest: RunManifest,
+    source: Store,
+    *,
+    confirm_by: float | None = None,
+    live_jsonl: Path | None = None,
+) -> list[dict]:
+    run_id = check_run_id(manifest.run_id)
+    write_pending = False
+    try:
+        if live_jsonl is None:
+            observed = read_raw(run_id, source)
+        else:
+            observed = read_raw(run_id, source, live_jsonl=live_jsonl)
+    except RawSpanWritePending as exc:
+        observed = exc.spans
+        write_pending = True
     except FileNotFoundError as exc:
         raise RunNotReady(f"{run_id}: 원본이 아직 없다") from exc
     expected = {(s.trace_id, s.span_id): s for s in manifest.spans}
@@ -153,24 +178,20 @@ def publish_search_timeouts(
             f"{run_id}: 기대 Span {len(expected)}개 중 {len(matched)}개 도착",
             observed_spans=len(matched),
         )
+    if write_pending:
+        raise RunNotReady(f"{run_id}: 마지막 Span 기록 중", observed_spans=len(matched))
     if question_ids != Counter(manifest.question_ids):
         raise ValueError(f"{run_id}: 생산자 목록의 문항과 도착한 루트가 다르다")
     if confirm_by is not None and time() >= confirm_by:
         raise RunNotReady(f"{run_id}: 수집 확인 기한 초과", observed_spans=len(matched))
+    return list(matched.values())
 
+
+def build_search_timeout_snapshot(run_id: str, spans: list[dict]) -> dict:
     stage = Store("duckdb", Path(":memory:"))
-    raw_to_clean(run_id, stage, spans=list(matched.values()))
+    raw_to_clean(run_id, stage, spans=spans)
     traces, summary = read_search_timeouts(run_id, stage)
-    snapshot = json.dumps(
-        {"run_id": run_id, "summary": asdict(summary), "traces": [asdict(row) for row in traces]}
-    )
-    path = run_dir / PUBLICATION_FILE
-    try:
-        write_run_file(path, snapshot)
-    except FileExistsError:
-        if path.read_text(encoding="utf-8") != snapshot:
-            raise ValueError(f"{run_id}: 이전 공개 결과와 새 결과가 다르다") from None
-    return path
+    return {"run_id": run_id, "summary": asdict(summary), "traces": [asdict(row) for row in traces]}
 
 
 def write_run_file(
