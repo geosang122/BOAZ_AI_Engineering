@@ -12,6 +12,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
+from opentelemetry.sdk.trace.sampling import Sampler
 
 from contracts.models import ResourceAttrs
 
@@ -29,13 +30,13 @@ def jsonl_path(run_id: str) -> Path:
     return RUNS_DIR / f"{run_id}.jsonl"
 
 
-def setup(resource: ResourceAttrs) -> TracerProvider:
+def setup(resource: ResourceAttrs, *, sampler: Sampler | None = None) -> TracerProvider:
     """전역 TracerProvider를 만든다.
 
     실행이 끝나면 provider.shutdown()을 꼭 불러 남은 Span을 보낸다.
     """
     attrs = {"service.name": "agentscope", **resource.otel()}
-    provider = TracerProvider(resource=Resource.create(attrs))
+    provider = TracerProvider(resource=Resource.create(attrs), sampler=sampler)
     if backend() == "duckdb":
         path = jsonl_path(resource.run_id)
         path.parent.mkdir(parents=True, exist_ok=True)

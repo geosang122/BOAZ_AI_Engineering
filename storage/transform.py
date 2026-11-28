@@ -34,23 +34,24 @@ def check_run_id(run_id: str) -> str:
     return run_id
 
 
-def raw_to_clean(run_id: str, store: Store) -> None:
+def raw_to_clean(run_id: str, store: Store, *, spans: list[dict] | None = None) -> None:
     """파이썬으로 펼친다 (두 DB 공통).
 
-    storage.raw.read_raw → contracts 모델로 검증 → clean_* 4개에 insert.
+    원본을 읽거나 이미 확인한 spans를 받아 contracts 모델로 검증하고 clean_*에 넣는다.
 
     question_id는 같은 trace의 invoke_agent Span에서 가져온다.
     """
     check_run_id(run_id)
-    spans = [
-        (s, SPAN_ATTRS[s["attributes"][OP_KEY]].model_validate(s["attributes"]))
-        for s in read_raw(run_id, store)
+    if spans is None:
+        spans = read_raw(run_id, store)
+    validated = [
+        (s, SPAN_ATTRS[s["attributes"][OP_KEY]].model_validate(s["attributes"])) for s in spans
     ]
     question_of = {
-        s["trace_id"]: a.question_id for s, a in spans if isinstance(a, InvokeAgentAttrs)
+        s["trace_id"]: a.question_id for s, a in validated if isinstance(a, InvokeAgentAttrs)
     }
     rows: dict[type, list] = {model: [] for model in CLEAN_TABLES}
-    for s, a in spans:
+    for s, a in validated:
         qid = question_of.get(s["trace_id"])
         if qid is None:  # 루트가 없는 trace (실행이 중간에 죽음)는 질문에 묶을 수 없다
             continue
